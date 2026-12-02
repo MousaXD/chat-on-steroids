@@ -1625,7 +1625,7 @@ it('runs Update all once on explicit click and keeps it busy across state pushes
   const { window: w, state, push } = await mountChat({}, [], { updateAll });
   const button = w.document.getElementById('updateAll') as HTMLButtonElement;
   expect(button).not.toBeNull();
-  expect(w.document.querySelector('.update-readiness')!.textContent).toContain('asked before the app restarts');
+  expect(w.document.querySelector('.update-readiness')!.textContent).toContain('Automatic software updates are disabled');
   expect(button.getAttribute('aria-describedby')).toBe('updateAllNotice');
   button.click(); button.click(); push(structuredClone(state));
   expect(updateAll).toHaveBeenCalledTimes(1); expect(button.disabled).toBe(true);
