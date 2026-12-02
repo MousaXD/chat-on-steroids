@@ -11,7 +11,7 @@ import { BrowserWindow } from 'electron';
 import { getConfig } from './config.js';
 import { mainText } from './main-texts.js';
 import { defaultAppearance } from '../shared/appearance.js';
-import type { UpdateHandoffStep } from './update.js';
+type UpdateHandoffStep = 'permission' | 'installer';
 import { shownTheme } from './theme.js';
 
 let progress: BrowserWindow | null = null;

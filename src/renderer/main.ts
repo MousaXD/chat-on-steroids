@@ -1504,7 +1504,7 @@ function updateSummary({ bridge, update, config, status }: AppState): { text: st
     lines.push(
       t("Update your browser extension: {0} → {1}. ", [stale, update.current]) +
         (firefox
-          ? t("Firefox updates the add-on by itself. To do it now, open about:addons in Firefox and choose Check for Updates, then refresh ChatGPT.")
+          ? t("Install the reviewed fork add-on manually, then refresh ChatGPT.")
           : t("Reload the extension from this app’s folder, then refresh ChatGPT."))
     );
     tone = 'bad';
@@ -2942,6 +2942,7 @@ function confirmUpdateRestart(version: string): Promise<boolean> {
   });
 }
 
+$('manualForkReleases').addEventListener('click', () => void run(api.downloadUpdate()));
 const updateAllButton = $<HTMLButtonElement>('updateAll');
 updateAllButton.addEventListener('click', async () => {
   if (updateAllButton.disabled) return;
@@ -2968,7 +2969,7 @@ updateAllButton.addEventListener('click', async () => {
   } finally {
     updateAllButton.disabled = false;
     updateAllButton.removeAttribute('aria-busy');
-    ui(updateAllButton, 'textContent', () => t('Update all'));
+    ui(updateAllButton, 'textContent', () => t('Refresh connectors'));
     if (state) paintUpdateReadiness(state, updateAllError);
   }
 });

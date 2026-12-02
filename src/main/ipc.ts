@@ -195,7 +195,7 @@ import { loadCosBrowser, syncCosBrowser } from './cos-browser/selection.js';
 import { onConnectorProofChange } from './connector-proof.js';
 import { opensInCosBrowser } from '../shared/cos-browser-sites.js';
 import { openInPreferredBrowser } from './browser.js';
-import { checkForUpdatesIfStale, manualDownloadUrl, markInstallOnQuit, onUpdateChange, updateStatus } from './update.js';
+import { manualDownloadUrl, updateStatus } from './update.js';
 import { updateAll } from './update-all.js';
 import {
   getMacOSDesktopAccess,
@@ -818,7 +818,7 @@ export function personsMessage(entry: InputEntry): boolean {
     (entry.authoredSource ?? 'text') !== 'none';
 }
 
-export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall: () => void): void {
+export function registerIpc(getWindow: () => BrowserWindow | null, _quitToInstall: () => void): void {
   registerWorkspaceTerminalIpc(getWindow);
   registerAgentOutputIpc(getWindow);
   registerDictationIpc(getWindow);
@@ -2077,29 +2077,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
   // artifact makes that mean anything. The quit is what applies it, at the end of the same
   // shutdown sequence every other quit runs; refusing here is how a press with nothing staged
   // avoids closing the app for no reason.
-  // Update all. A downloaded update restarts only for the exact version the person approved in
-  // the app's own dialog; any other call answers `confirm`, so the window can ask first.
-  handle('update:all', async payload => updateAll(quitToInstall, url => shell.openExternal(url),
-    async version => typeof payload === 'string' && payload === version));
-  handle('update:install', async () => {
-    if (!markInstallOnQuit()) throw new Error('There is no downloaded update to install yet');
-    logInfo('update: install requested; quitting to hand the update over');
-    quitToInstall();
-    return true;
-  });
-
-  // "Get update" for an installation that cannot update itself: the exact published file for
-  // this machine and the announced version, opened in the user's browser. The renderer names
-  // nothing; the URL is built here from the checked release and this process's platform.
-  // Opening Settings: ask GitHub again if the last answer is older than ten minutes. The status
-  // reaches the window through the ordinary state push; this returns before the check does.
-  handle('update:refresh', async () => {
-    void checkForUpdatesIfStale();
-    return true;
-  });
-
+  // Legacy IPC names remain, but no IPC can initiate a software install.
+  handle('update:all', async () => updateAll());
+  handle('update:install', async () => { throw new Error('Automatic installation is disabled. Download a reviewed fork release manually.'); });
+  handle('update:refresh', async () => true);
   handle('update:download', async () => {
-    await shell.openExternal(manualDownloadUrl(updateStatus().latest));
+    await shell.openExternal(manualDownloadUrl());
     return true;
   });
 
@@ -2987,7 +2970,6 @@ export function registerIpc(getWindow: () => BrowserWindow | null, quitToInstall
       if (getConfig().tunnel.tunnelId.trim()) push('setup:toolApprovalNotice');
     }
   } });
-  onUpdateChange(pushState);
   onMacOSDesktopAccessChange(pushState);
   onLog((entry) => push('log:entry', entry));
   // Recorder pushes name their exact transcript owners; payload-less pushes are catalog/control only.

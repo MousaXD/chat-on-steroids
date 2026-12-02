@@ -268,7 +268,7 @@ import { sessionWorkingAt } from '../shared/session-activity.js';
 import { requestCorrelation } from './session/correlation.js';
 import { completeImageExport, IMAGE_EXPORT_BODY_BYTES, pendingImageExports } from './image-export.js';
 import { bindAgentWorkspace } from './workspace.js';
-import { extensionUpdateOffer, prepareExtensionUpdate, shippedExtensionBuild } from './extension-path.js';
+import { shippedExtensionBuild } from './extension-path.js';
 
 /** Fixed candidates so the extension can find the app without being told a port. */
 export const DEFAULT_PORTS = BROWSER_BRIDGE_AUTO_PORTS;
@@ -800,21 +800,6 @@ function webTitleBrowser(req: http.IncomingMessage): string | null {
     externalExtension?.browserId === browser ? browser : null;
 }
 const browserSeenAt = new Map<string, number>();
-/** Until when a browser's extension reloads into a new build; it takes no new message meanwhile. */
-const extensionReloads = new Map<string, number>();
-const EXTENSION_RELOAD_PAUSE_MS = 20_000;
-/** Claims past the reload check that have not answered yet; each one holds the extension update. */
-let claimsInProgress = 0;
-function extensionReloading(req: http.IncomingMessage): boolean {
-  const until = extensionReloads.get(browserOf(req) ?? '');
-  if (until === undefined) return false;
-  if (Date.now() < until) {
-    noticeRefusal(`extension-reload:${browserOf(req) ?? ''}`, 'bridge: a claim waits: the browser extension is reloading into a new build');
-    return true;
-  }
-  extensionReloads.delete(browserOf(req) ?? '');
-  return false;
-}
 /** How long a browser keeps a new chat it was handed after it stops polling. */
 const OPENING_CUSTODY_MS = 60_000;
 /** New-chat inputs and the one browser each was first handed to. */
@@ -865,15 +850,6 @@ function chatHeldElsewhere(conversationId: string, browser: string | null): bool
   if (!browser) return false;
   const holders = chatHolders(conversationId);
   return holders.length > 0 && !holders.includes(browser);
-}
-
-/** The extension asks again every pass while an update is held: each reason is logged once a minute. */
-const updateHoldLoggedAt = new Map<string, number>();
-function logUpdateHold(hold: string, line: string): void {
-  const now = Date.now(), last = updateHoldLoggedAt.get(hold);
-  if (last !== undefined && now - last < 60_000 && now >= last) return;
-  updateHoldLoggedAt.set(hold, now);
-  logInfo(line);
 }
 
 /**
@@ -3544,41 +3520,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return json(res, 200, { ok: true }, origin);
   }
 
-  // The offer carries whether this app is running a tool call right now. That, not "a chat has
-  // an agent or an active Goal" (almost always true on a busy install), is what a reload could
-  // cut short; the pages report their own in-flight turns to the extension directly.
-  const extensionUpdateReply = (running: string | null) => {
-    const offer = extensionUpdateOffer(running);
-    return offer ? { ...offer, busy: runningToolCalls() > 0 } : null;
-  };
-  // The extension is idle and about to reload into the build this app ships: bring the folder
-  // Chrome loads from up to date first, and say whether it now holds that build.
+  // Refuse automatic replacement, including requests from an older companion.
   if (route === '/extension/update' && req.method === 'POST') {
-    // Read first, so the holds below are checked at the moment the folder is replaced (CodeRabbit on #1961).
-    const updateBody = await readBody(req).catch(() => null) as { pastBusyChatsMs?: unknown } | null;
-    const pastBusy = typeof updateBody?.pastBusyChatsMs === 'number' && Number.isFinite(updateBody.pastBusyChatsMs) ? updateBody.pastBusyChatsMs : 0;
-    // A message claimed since the extension's last /status is being sent: its folder is not replaced
-    // under it. The extension reads `hold` and asks again on a later pass (CodeRabbit on #1901).
-    // A claim still deciding (the send check can take seconds) counts too: it may take its message next.
-    if (claimsInProgress > 0 || (await listInputs()).some(inBrowserDelivery)) {
-      logUpdateHold('sending', 'bridge: the extension update waits: a message is being sent');
-      return json(res, 200, { ready: false, hold: 'sending' }, origin);
-    }
-    // A tool call that started after the extension's last /status holds it too: the reload would cut
-    // off the page that is waiting for its result.
-    if (runningToolCalls() > 0) {
-      logUpdateHold('app-busy', 'bridge: the extension update waits: a tool call is running in this app');
-      return json(res, 200, { ready: false, hold: 'app-busy' }, origin);
-    }
-    const prepared = prepareExtensionUpdate(extensionBuildOf(req));
-    // The extension reloads now: that browser takes no new message until it is back.
-    if (prepared?.ready) extensionReloads.set(browserOf(req) ?? '', Date.now() + EXTENSION_RELOAD_PAUSE_MS);
-    // An update that waited only for answering pages for long goes ahead at a quiet moment (2026-10-31);
-    // said only when it really goes ahead.
-    if (prepared?.ready && pastBusy > 0) logInfo(`bridge: the extension updates although a ChatGPT tab is still answering: it waited ${Math.round(pastBusy / 60_000)} minutes for every page to be idle, and no tool call runs and nothing is being sent now`);
-    if (prepared?.ready) logInfo(`bridge: extension folder updated to build ${prepared.build}; the extension reloads itself now`);
-    else if (prepared) logWarn(`bridge: could not update the extension folder to build ${prepared.build}`);
-    return json(res, 200, prepared ?? { ready: false }, origin);
+    return json(res, 200, { ready: false }, origin);
   }
 
   if (route === '/status') {
@@ -3721,9 +3665,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         repairs: repairFailed || repairHeld || repairCleared ? [] : await takePendingRepairs(Date.now(), browser, takesWork, chosenBuiltIn),
         ...tabPolicy,
         recoveryMonitoring: browserRecoveryMonitoring(),
-        // A newer extension build ships with this app. The extension reloads into it on its own
-        // when nothing is running; see `/extension/update`.
-        extensionUpdate: extensionUpdateReply(extensionBuildOf(req)),
+        // Manual-only fork: do not offer replacement to any companion.
+        extensionUpdate: null,
         // The extension follows the app: its texts in the app's language, and preferences it lost
         // with a reinstall (a new id starts with empty storage) taken back from here.
         language: getConfig().ui.language ?? null,
@@ -3903,58 +3846,48 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // As /status: an existing chat waits until a new tunnel-client has taken over its route (#1220).
     if (target && tunnelRouteSettling()) return json(res, 200, { input: null }, origin);
     if (staleCompanion(req) || notChosenBrowser(req)) return json(res, 200, { input: null }, origin);
-    if (extensionReloading(req)) return json(res, 200, { input: null }, origin);
-    // From here this claim may take a message: the extension update waits until it has answered,
-    // however it ends (an early answer, a thrown error, a page that went away) (CodeRabbit on #1901).
-    claimsInProgress++;
-    try {
-      if (!target && !chosenBuiltInBrowser(req) && openingHeldElsewhere(body.id, browserOf(req))) return json(res, 200, { input: null }, origin);
-      // A new chat of a project with a native ChatGPT Project is claimed only from that Project's
-      // own page, which the page names; the root or another Project is never its destination.
-      if (!target) {
-        const entry = (await listInputs()).find(row => row.id === body.id);
-        // A branch (#482) is made where its source chat lives in ChatGPT, never on a Project's page.
-        const link = entry?.projectId && entry.purpose !== 'decision' && !entry.lifetime && !entry.branch ? (await getProject(entry.projectId))?.chatgpt : undefined;
-        if (link && (link.state !== 'linked' || body.project !== link.id)) return json(res, 200, { input: null }, origin);
-      }
-      // #1794: an automatic send is first checked with the person's send check, outside the queue's lock.
-      const automatic = (await listInputs()).find(row => row.id === body.id && row.state === 'queued');
-      const kind = automatic ? automaticSendKind(automatic) : null;
-      if (automatic && kind && getConfig().ui.sendCheckUrl) {
-        // A held row is not asked about again before its next ask, however often a page claims it.
-        if (heldBySendCheck(automatic)) {
-          // Pages ask every few seconds: said once per hold.
-          const hold = automatic.sendCheck!;
-          if (heldClaimsLogged.get(automatic.id) !== hold.attempt) {
-            heldClaimsLogged.set(automatic.id, hold.attempt);
-            if (heldClaimsLogged.size > 256) heldClaimsLogged.delete(heldClaimsLogged.keys().next().value!);
-            logInfo(`send check: ${kind} ${automatic.id} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`);
-          }
-          return json(res, 200, { input: null }, origin);
-        }
-        const attempt = (automatic.sendCheck?.attempt ?? 0) + 1;
-        const project = automatic.projectId ?? (automatic.sessionId ? (await getSession(automatic.sessionId))?.projectId : undefined) ?? null;
-        const verdict = await checkAutomaticSend({ kind, id: automatic.id, attempt, text: automatic.text,
-          chat: { session: automatic.sessionId ?? null, project, worker: target ? agentForOwnedConversation(target) : null } });
-        if (!verdict.allowed) {
-          if (await holdInputForSendCheck(automatic.id, attempt, verdict.reason, verdict.answered)) changed();
-          return json(res, 200, { input: null }, origin);
-        }
-        // What was allowed is what goes: a row edited or withdrawn meanwhile is asked about again.
-        const now = (await listInputs()).find(row => row.id === body.id);
-        if (now?.state !== 'queued' || now.text !== automatic.text) return json(res, 200, { input: null }, origin);
-      }
-      // The send check can take seconds: an update allowed meanwhile closed the door behind it.
-      if (extensionReloading(req)) return json(res, 200, { input: null }, origin);
-      const input = await claimBrowserInput(body.id, body.owner, target, body.requiresAuthorization === true);
-      // The first message for an existing chat after a new tunnel-client is what the hold learns from.
-      if (input && target) noteRouteExistingChatSend(target);
-      // The app's own unsent messages for this chat, so the page can replace one left in the composer (#1922).
-      const ownUnsent = input && target ? await ownUnsentTexts(target, input.id) : [];
-      return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}) }, origin);
-    } finally {
-      claimsInProgress--;
+    if (!target && !chosenBuiltInBrowser(req) && openingHeldElsewhere(body.id, browserOf(req))) return json(res, 200, { input: null }, origin);
+    // A new chat of a project with a native ChatGPT Project is claimed only from that Project's
+    // own page, which the page names; the root or another Project is never its destination.
+    if (!target) {
+      const entry = (await listInputs()).find(row => row.id === body.id);
+      // A branch (#482) is made where its source chat lives in ChatGPT, never on a Project's page.
+      const link = entry?.projectId && entry.purpose !== 'decision' && !entry.lifetime && !entry.branch ? (await getProject(entry.projectId))?.chatgpt : undefined;
+      if (link && (link.state !== 'linked' || body.project !== link.id)) return json(res, 200, { input: null }, origin);
     }
+    // #1794: an automatic send is first checked with the person's send check, outside the queue's lock.
+    const automatic = (await listInputs()).find(row => row.id === body.id && row.state === 'queued');
+    const kind = automatic ? automaticSendKind(automatic) : null;
+    if (automatic && kind && getConfig().ui.sendCheckUrl) {
+      // A held row is not asked about again before its next ask, however often a page claims it.
+      if (heldBySendCheck(automatic)) {
+        // Pages ask every few seconds: said once per hold.
+        const hold = automatic.sendCheck!;
+        if (heldClaimsLogged.get(automatic.id) !== hold.attempt) {
+          heldClaimsLogged.set(automatic.id, hold.attempt);
+          if (heldClaimsLogged.size > 256) heldClaimsLogged.delete(heldClaimsLogged.keys().next().value!);
+          logInfo(`send check: ${kind} ${automatic.id} attempt ${hold.attempt} still held until ${new Date(hold.nextAt).toISOString()} (${hold.reason}); a page asked to send it`);
+        }
+        return json(res, 200, { input: null }, origin);
+      }
+      const attempt = (automatic.sendCheck?.attempt ?? 0) + 1;
+      const project = automatic.projectId ?? (automatic.sessionId ? (await getSession(automatic.sessionId))?.projectId : undefined) ?? null;
+      const verdict = await checkAutomaticSend({ kind, id: automatic.id, attempt, text: automatic.text,
+        chat: { session: automatic.sessionId ?? null, project, worker: target ? agentForOwnedConversation(target) : null } });
+      if (!verdict.allowed) {
+        if (await holdInputForSendCheck(automatic.id, attempt, verdict.reason, verdict.answered)) changed();
+        return json(res, 200, { input: null }, origin);
+      }
+      // What was allowed is what goes: a row edited or withdrawn meanwhile is asked about again.
+      const now = (await listInputs()).find(row => row.id === body.id);
+      if (now?.state !== 'queued' || now.text !== automatic.text) return json(res, 200, { input: null }, origin);
+    }
+    const input = await claimBrowserInput(body.id, body.owner, target, body.requiresAuthorization === true);
+    // The first message for an existing chat after a new tunnel-client is what the hold learns from.
+    if (input && target) noteRouteExistingChatSend(target);
+    // The app's own unsent messages for this chat, so the page can replace one left in the composer (#1922).
+    const ownUnsent = input && target ? await ownUnsentTexts(target, input.id) : [];
+    return json(res, 200, { input, ...(ownUnsent.length ? { ownUnsent } : {}) }, origin);
   }
 
   if (route === '/repairs/claim' && req.method === 'POST') {

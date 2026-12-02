@@ -30,12 +30,10 @@ const reasons = [
   'downloading fixture.exe returned no content',
   'fixture.exe is not the published file: sha256 ' + 'a'.repeat(64) + ' instead of ' + 'b'.repeat(64)
 ];
-it('covers the authored fixed updater errors outside the renderer source scan', () => {
+it('does not author executable updater errors in the manual-only implementation', () => {
   for (const file of ['src/main/update.ts', 'src/main/update-all.ts']) {
     const source = readFileSync(file, 'utf8');
-    const fixed = [...source.matchAll(/throw new Error\('([^']+)'\)/g)].map(match => match[1]!);
-    expect(fixed.length).toBeGreaterThan(0);
-    expect(fixed.filter(reason => !reasons.includes(reason)), file).toEqual([]);
+    expect(source).not.toMatch(/throw new Error\('([^']+)'\)/);
   }
 });
 it.each(languages)('localizes the main-process update reasons and recovery guidance in %s', async locale => {

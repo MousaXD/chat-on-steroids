@@ -51,9 +51,8 @@ describe('Firefox companion packaging groundwork', () => {
     expect(manifest.browser_specific_settings).toEqual({
       // The id is permanent once Mozilla signs it; updates come from the latest release.
       gecko: {
-        id: 'companion@chatonsteroids.app',
+        id: 'companion-mousaxd@chatonsteroids.app',
         strict_min_version: '140.0',
-        update_url: 'https://github.com/totec448-spec/chat-on-steroids/releases/latest/download/firefox-updates.json',
         data_collection_permissions: { required: ['personalCommunications', 'websiteContent'] }
       },
       // Mozilla's validator (2026-10-15): data_collection_permissions arrived in Firefox for

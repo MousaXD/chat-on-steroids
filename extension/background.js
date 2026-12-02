@@ -3676,60 +3676,9 @@ async function chatBusyWait(attempt) {
   return Math.max(0, Date.now() - chatBusySince.at);
 }
 
-async function reloadForExtensionUpdate(offer, liveOpenings, liveCommands, liveSending = null) {
-  if (extensionReloadPending) return;
-  if (updatedByBrowser()) { extensionUpdateHold = offer ? 'browser-updates-itself' : null; return; }
-  if (!offer || typeof offer.build !== 'string' || !/^[0-9a-f]{12}$/.test(offer.build)) { extensionUpdateHold = null; return; }
-  await workerStampReady;
-  if (!workerStampValue || workerStampValue === offer.build) { extensionUpdateHold = null; return; }
-  // A chat with an agent or an active Goal is usually just waiting; only running work counts.
-  if (offer.busy !== false) { extensionUpdateHold = 'app-busy'; return; }
-  // Only a message being sent holds the update: one the browser claimed, or one whose tab this browser is
-  // still preparing. A message that only waits in the queue (a blocked chat can keep one for hours) is
-  // offered again after the reload. An app that does not list the ones being sent keeps the old rule.
-  // A tab only kept for a message (`ready`, the send check holding it) prepares nothing (CodeRabbit).
-  const sending = liveSending
-    ? liveSending.size > 0 || [...liveOpenings].some(id => ['opening', 'preparing'].includes(inputOpenings[id]?.stage))
-    : liveOpenings.size > 0;
-  if (sending) { extensionUpdateHold = 'sending'; return; }
-  if (liveCommands.size) { extensionUpdateHold = 'commands'; return; }
-  const attempt = `${workerStampValue}>${offer.build}`;
-  if ((await chrome.storage.local.get('extensionReloadAttempt')).extensionReloadAttempt === attempt) { extensionUpdateHold = 'already-tried'; return; }
-  let busyFor = 0;
-  for (const tab of await chrome.tabs.query({ url: CHATGPT_TAB_URLS })) {
-    if (!Number.isInteger(tab.id) || tab.discarded === true) continue;
-    const ping = await tabReply(tab.id, { type: 'clf-recorder-ping' }).catch(() => null);
-    // A page that cannot answer has nothing running here. One that answers without `busy` runs an
-    // older recorder that cannot say, so it is treated as busy.
-    if (ping && ping.busy !== false) {
-      // Long Goal and Loop chats answer almost without a pause, so an update that waits for every
-      // page to be idle could wait for days (2026-10-31, the maintainer's Mac). After waiting this
-      // long only for answering pages, it goes ahead at a moment when no tool call runs and nothing
-      // is being sent: the reload re-injects the pages, and the app recovers an answer in progress.
-      busyFor = await chatBusyWait(attempt);
-      if (busyFor < CHAT_BUSY_UPDATE_AFTER_MS) { extensionUpdateHold = 'chat-busy'; return; }
-      break;
-    }
-  }
-  extensionReloadPending = true;
-  let reloading = false;
-  try {
-    const prepared = await call('/extension/update', { method: 'POST',
-      body: JSON.stringify(busyFor ? { pastBusyChatsMs: busyFor } : {}) });
-    // The app saw a message go out since the last status: that holds the update, as one listed would.
-    if (prepared.ok && prepared.data?.hold === 'sending') { extensionUpdateHold = 'sending'; return; }
-    // A tool call started after the last status: the app holds the update at the last moment too.
-    if (prepared.ok && prepared.data?.hold === 'app-busy') { extensionUpdateHold = 'app-busy'; return; }
-    if (!prepared.ok || prepared.data?.ready !== true || prepared.data.build !== offer.build) { extensionUpdateHold = 'folder-not-ready'; return; }
-    extensionUpdateHold = null;
-    await chrome.storage.local.set({ extensionReloadAttempt: attempt });
-    if (typeof clearDesktopInputRetries === 'function') clearDesktopInputRetries();
-    reloading = true;
-    chrome.runtime.reload();
-  } finally {
-    extensionReloadPending = false;
-    if (!reloading && typeof resumeDeferredDesktopInputRetries === 'function') resumeDeferredDesktopInputRetries();
-  }
+async function reloadForExtensionUpdate(_offer, _liveOpenings, _liveCommands, _liveSending = null) {
+  // Ignore update offers even from a previously installed upstream desktop app.
+  extensionUpdateHold = null;
 }
 
 async function checkWebChatTitle(request) {

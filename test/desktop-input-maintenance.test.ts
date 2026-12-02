@@ -2395,7 +2395,7 @@ it('clears fast retries scheduled while unpair awaits browserController.revoke()
   }
 });
 
-it('clears pending fast retries when latchAppDisconnect or reloadForExtensionUpdate runs mid-backoff', async () => {
+it('clears pending fast retries on disconnect and ignores update offers', async () => {
   vi.useFakeTimers();
   try {
     // App-initiated disconnect via /status { disconnected: true } clears mid-backoff retry and resets budget on reconnect.
@@ -2430,103 +2430,9 @@ it('clears pending fast retries when latchAppDisconnect or reloadForExtensionUpd
     await vi.advanceTimersByTimeAsync(1500);
     await vi.waitFor(() => expect(disconnectOffers).toBe(3), { timeout: 5000 });
 
-    // Extension auto-reload resumes a retry whose timer expired while /extension/update was pending and held, and clears retries once committed.
-    const reloadInputs = [{ id: firstId, conversationId: secondId }];
-    const r = await worker(reloadInputs);
-    r.setWorkerStamp('aaaaaaaaaaaa');
-    r.tabs.push({ id: 7, url: `https://chatgpt.com/c/${secondId}` });
-    let updateCommit = false;
-    let updateRequested = false;
-    let resolvePendingUpdate: ((value: any) => void) | null = null;
-    r.fetch.mockImplementation(async request => {
-      const path = new URL(request).pathname;
-      if (path === '/hello') return { ok: true, status: 200, json: async () => ({ app: 'chat-on-steroids', bridge: BRIDGE_PROTOCOL, compatible: true, paired: true }) };
-      if (path === '/extension/update') {
-        if (!updateCommit) {
-          updateRequested = true;
-          return {
-            ok: true, status: 200,
-            json: async () => new Promise(resolve => { resolvePendingUpdate = resolve; })
-          };
-        }
-        return { ok: true, status: 200, json: async () => ({ ok: true, build: 'bbbbbbbbbbbb', ready: true }) };
-      }
-      return { ok: true, status: 200, json: async () => ({ ok: true, inputs: [...reloadInputs], inputOpeningIds: reloadInputs.map(row => row.id), background: true }) };
-    });
-    let reloadOffers = 0;
-    r.sendMessage.mockImplementation(async (_id, message) => {
-      if (message.type === 'clf-desktop-input') { reloadOffers += 1; return { ok: false }; }
-      if (message.type === 'clf-recorder-ping') return { ok: true, busy: false };
-      return { ok: true, ready: true };
-    });
-
-    await r.maintain();
-    expect(reloadOffers).toBe(1);
-
-    const heldUpdate = r.reloadForExtensionUpdate({ build: 'bbbbbbbbbbbb', busy: false }, new Set(), new Set(), new Set());
-    await vi.waitFor(() => expect(updateRequested && resolvePendingUpdate !== null).toBe(true), { timeout: 5000 });
-    // Advance past the 1000 ms retry timer deadline while /extension/update is still in flight.
-    await vi.advanceTimersByTimeAsync(1500);
-    expect(reloadOffers).toBe(1);
-
-    resolvePendingUpdate!({ ok: true, hold: 'app-busy' });
-    await heldUpdate;
-    expect(r.runtimeReload).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(reloadOffers).toBe(2), { timeout: 5000 });
-
-    updateCommit = true;
-    await r.reloadForExtensionUpdate({ build: 'bbbbbbbbbbbb', busy: false }, new Set(), new Set(), new Set());
-    expect(r.runtimeReload).toHaveBeenCalledTimes(1);
-    const statusBeforeAdvance = r.fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/status').length;
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(r.fetch.mock.calls.filter(([url]) => new URL(url).pathname === '/status').length).toBe(statusBeforeAdvance);
-
-    // Delayed offer reply that declines while /extension/update is pending still retries once the update holds.
-    const delayedInputs = [{ id: firstId, conversationId: secondId }];
-    const p = await worker(delayedInputs);
-    p.setWorkerStamp('aaaaaaaaaaaa');
-    p.tabs.push({ id: 7, url: `https://chatgpt.com/c/${secondId}` });
-    let pendingUpdateRequested = false;
-    let resolveDelayedUpdate: ((value: any) => void) | null = null;
-    p.fetch.mockImplementation(async request => {
-      const path = new URL(request).pathname;
-      if (path === '/hello') return { ok: true, status: 200, json: async () => ({ app: 'chat-on-steroids', bridge: BRIDGE_PROTOCOL, compatible: true, paired: true }) };
-      if (path === '/extension/update') {
-        pendingUpdateRequested = true;
-        return {
-          ok: true, status: 200,
-          json: async () => new Promise(resolve => { resolveDelayedUpdate = resolve; })
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ ok: true, inputs: [...delayedInputs], inputOpeningIds: delayedInputs.map(row => row.id), background: true }) };
-    });
-    let delayedOffers = 0;
-    let resolveFirstOffer: ((value: { ok: boolean }) => void) | null = null;
-    p.sendMessage.mockImplementation(async (_id, message) => {
-      if (message.type === 'clf-desktop-input') {
-        delayedOffers += 1;
-        if (delayedOffers === 1) return new Promise<{ ok: boolean }>(resolve => { resolveFirstOffer = resolve; });
-        return { ok: false };
-      }
-      if (message.type === 'clf-recorder-ping') return { ok: true, busy: false };
-      return { ok: true, ready: true };
-    });
-
-    await p.maintain();
-    await vi.waitFor(() => expect(resolveFirstOffer !== null).toBe(true), { timeout: 5000 });
-    const delayedHoldUpdate = p.reloadForExtensionUpdate({ build: 'bbbbbbbbbbbb', busy: false }, new Set(), new Set(), new Set());
-    await vi.waitFor(() => expect(pendingUpdateRequested && resolveDelayedUpdate !== null).toBe(true), { timeout: 5000 });
-
-    resolveFirstOffer!({ ok: false });
-    await Promise.resolve();
-    await Promise.resolve();
-
-    resolveDelayedUpdate!({ ok: true, hold: 'app-busy' });
-    await delayedHoldUpdate;
-    expect(p.runtimeReload).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(1500);
-    await vi.waitFor(() => expect(delayedOffers).toBe(2), { timeout: 5000 });
+    // Unsolicited update offers do not interrupt ordinary input retries.
+    await d.reloadForExtensionUpdate({ build: 'bbbbbbbbbbbb', busy: false }, new Set(), new Set(), new Set());
+    expect(d.runtimeReload).not.toHaveBeenCalled();
   } finally {
     vi.useRealTimers();
   }

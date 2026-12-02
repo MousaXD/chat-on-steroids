@@ -2077,67 +2077,18 @@ describe('every link the window offers', () => {
   });
 });
 
-/**
- * The Install button, from the renderer's side of the wire.
- *
- * There is one thing to be sure of here: a press with nothing staged must not quit the app. The
- * button exists because this app is closed to the tray and a quit is rare and deliberate, so a
- * press that closed the window and installed nothing would be worse than no button at all.
- */
-describe('installing a downloaded update on request', () => {
-  it('reports the failed app check after requesting the running connectors without quitting or changing settings', async () => {
-    const updater = await import('../src/main/update.js');
-    const connections = await import('../src/main/connection.js');
-    const refresh = await import('../src/main/plugin-refresh.js');
-    const connected = vi.spyOn(connections, 'connect').mockResolvedValue(undefined);
-    const requested = vi.spyOn(refresh, 'requestPluginRefreshes').mockResolvedValue(undefined);
-    const checked = vi.spyOn(updater, 'checkForUpdates').mockResolvedValue(undefined);
-    const status = vi.spyOn(updater, 'updateStatus').mockReturnValue({ current: '2.1.31', latest: null, stage: 'failed', checkedAt: null, error: 'Network unavailable' });
-    const before = structuredClone(getConfig()), quits = quitToInstallCalls;
-    try {
-      const reply = await handlers.get('update:all')!(null, undefined);
-      expect(reply).toEqual({ ok: false, error: 'Network unavailable' });
-      expect(checked).toHaveBeenCalledTimes(1);
-      expect(connected).toHaveBeenCalledTimes(1);
-      expect(requested).toHaveBeenCalledWith('2.1.31', expect.arrayContaining(['core']));
-      expect(quitToInstallCalls).toBe(quits); expect(getConfig()).toEqual(before);
-    } finally { checked.mockRestore(); status.mockRestore(); connected.mockRestore(); requested.mockRestore(); }
-  });
-  it.each([
-    ['unapproved', undefined], ['other-version', '98.0.0'], ['approve', '99.0.0'], ['changed-installer', '99.0.0']
-  ] as const)('restarts only for the version the app approved: %s', async (outcome, approved) => {
-    // The question is asked in the app's own dialog; the window calls again with that version.
-    const updater = await import('../src/main/update.js');
-    const refresh = await import('../src/main/plugin-refresh.js');
-    const checked = vi.spyOn(updater, 'checkForUpdates').mockResolvedValue(undefined);
-    const status = vi.spyOn(updater, 'updateStatus').mockReturnValue({ current: '2.1.35', latest: '99.0.0', stage: 'ready', checkedAt: 1, error: null });
-    const marked = vi.spyOn(updater, 'markInstallOnQuit').mockReturnValue(outcome !== 'changed-installer');
-    const requested = vi.spyOn(refresh, 'requestPluginRefreshes').mockResolvedValue(undefined);
-    const quits = quitToInstallCalls;
-    try {
-      const reply = await handlers.get('update:all')!(null, approved);
-      expect(dialog.showMessageBox).not.toHaveBeenCalled();
-      if (outcome === 'unapproved' || outcome === 'other-version') {
-        expect(reply).toEqual({ ok: true, data: 'confirm' });
-        expect(requested).not.toHaveBeenCalled(); expect(marked).not.toHaveBeenCalled(); expect(quitToInstallCalls).toBe(quits);
-      } else {
-        expect(marked).toHaveBeenCalledExactlyOnceWith('99.0.0');
-        if (outcome === 'approve') {
-          expect(reply).toEqual({ ok: true, data: 'restarting' }); expect(quitToInstallCalls).toBe(quits + 1);
-        } else {
-          expect(reply).toMatchObject({ ok: false }); expect(quitToInstallCalls).toBe(quits);
-        }
-      }
-    } finally {
-      checked.mockRestore(); status.mockRestore(); marked.mockRestore(); requested.mockRestore();
-    }
-  });
-  it('refuses, and does not quit, when nothing has been downloaded', async () => {
+describe('manual-only software updates', () => {
+  it('rejects legacy install IPC and cannot quit, even with an alleged approved version', async () => {
     const before = quitToInstallCalls;
-    const reply = (await handlers.get('update:install')!(null, undefined)) as { ok: boolean; error: string };
+    const reply = (await handlers.get('update:install')!(null, '99.0.0')) as { ok: boolean; error: string };
     expect(reply.ok).toBe(false);
-    expect(reply.error).toMatch(/no downloaded update/i);
+    expect(reply.error).toMatch(/automatic installation is disabled/i);
     expect(quitToInstallCalls).toBe(before);
+  });
+  it('opens the fork release page only on explicit request', async () => {
+    const reply = await handlers.get('update:download')!(null, undefined);
+    expect(reply).toEqual({ ok: true, data: true });
+    expect(shell.openExternal).toHaveBeenCalledWith('https://github.com/MousaXD/chat-on-steroids/releases');
   });
 });
 

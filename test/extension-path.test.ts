@@ -201,7 +201,7 @@ it('restores an interrupted in-place update even when the mixed published tree s
   await expect(fs.access(stage)).rejects.toBeDefined();
 });
 
-it('offers a newer extension build without touching the folder until an idle extension asks', async () => {
+it('never offers or prepares a newer extension build', async () => {
   base = await makeTempDir('clf-extension-offer-');
   const resources = path.join(base, 'resources');
   const bundled = path.join(resources, 'extension');
@@ -214,10 +214,10 @@ it('offers a newer extension build without touching the folder until an idle ext
   const { extensionUpdateOffer, prepareExtensionUpdate, materializedExtensionBuild } = await import('../src/main/extension-path.js');
   expect(extensionUpdateOffer(null)).toBeNull(); // an unstamped checkout cannot be compared
   expect(extensionUpdateOffer('bbbbbbbbbbbb')).toBeNull();
-  expect(extensionUpdateOffer('aaaaaaaaaaaa')).toEqual({ build: 'bbbbbbbbbbbb' });
+  expect(extensionUpdateOffer('aaaaaaaaaaaa')).toBeNull();
   // Offering must not replace the folder a live service worker still runs from.
   expect(materializedExtensionBuild()).toBeNull();
   expect(prepareExtensionUpdate('bbbbbbbbbbbb')).toBeNull();
-  expect(prepareExtensionUpdate('aaaaaaaaaaaa')).toEqual({ build: 'bbbbbbbbbbbb', ready: true });
-  expect(materializedExtensionBuild()).toBe('bbbbbbbbbbbb');
+  expect(prepareExtensionUpdate('aaaaaaaaaaaa')).toBeNull();
+  expect(materializedExtensionBuild()).toBeNull();
 });

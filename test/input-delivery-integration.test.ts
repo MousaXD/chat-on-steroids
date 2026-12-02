@@ -250,104 +250,15 @@ it('lists a queued message as open but not as being sent until a browser claims 
   expect((await status()).inputOpeningIds).not.toContain(row.id);
 });
 
-// CodeRabbit on #1901: the extension's update decision and its delivery ran side by side, so a claim
-// could start while the folder was being replaced. The app, which holds every claim, closes that gap.
-it('says when the extension updates past answering pages after its long wait (2026-10-31)', async () => {
-  const prepare = vi.fn(() => ({ build: 'bbbbbbbbbbbb', ready: true }));
-  extensionPath.prepare = prepare;
-  const logged = vi.spyOn(logger, 'logInfo');
-  // An hour back, so the 20 s pause a ready update starts has ended for the tests after this one.
-  const back = Date.now() - 60 * 60_000; const clock = vi.spyOn(Date, 'now').mockImplementation(() => back);
-  try {
-    expect((await post('/extension/update', { pastBusyChatsMs: 31 * 60_000 })).body).toMatchObject({ ready: true, build: 'bbbbbbbbbbbb' });
-    expect(logged.mock.calls.map(([line]) => String(line)).filter(line => line.includes('updates although a ChatGPT tab is still answering'))).toEqual([
-      'bridge: the extension updates although a ChatGPT tab is still answering: it waited 31 minutes for every page to be idle, and no tool call runs and nothing is being sent now'
-    ]);
-    // An ordinary update says nothing of the kind; a malformed value is ignored.
-    logged.mockClear();
-    await post('/extension/update', {});
-    await post('/extension/update', { pastBusyChatsMs: 'long' });
-    expect(logged.mock.calls.some(([line]) => String(line).includes('still answering'))).toBe(false);
-    // Said only when the update really goes ahead (CodeRabbit on #1961).
-    extensionPath.prepare = () => ({ build: 'bbbbbbbbbbbb', ready: false });
-    await post('/extension/update', { pastBusyChatsMs: 31 * 60_000 });
-    expect(logged.mock.calls.some(([line]) => String(line).includes('still answering'))).toBe(false);
-    // A tool call that started after the extension's last status holds it at the last moment.
-    extensionPath.prepare = prepare;
-    const callContext = await import('../src/main/mcp/call-context.js');
-    let finish!: () => void;
-    const call = callContext.trackInFlight({ tool: 'exec_command', caller: { transportKey: null, requestId: null, conversationId: null },
-      evidence: callContext.emptyEvidence() } as never, () => new Promise<void>(resolve => { finish = resolve; }));
-    expect((await post('/extension/update', { pastBusyChatsMs: 31 * 60_000 })).body).toEqual({ ready: false, hold: 'app-busy' });
-    // Said once, not on every pass the extension asks again (CodeRabbit on #1961).
-    await post('/extension/update', { pastBusyChatsMs: 31 * 60_000 });
-    expect(logged.mock.calls.filter(([line]) => String(line).includes('the extension update waits: a tool call is running in this app'))).toHaveLength(1);
-    finish(); await call;
-  } finally { clock.mockRestore(); logged.mockRestore(); extensionPath.prepare = () => null; }
-});
-
-it('refuses the extension update while a message is being sent, and new claims while the extension reloads', async () => {
-  let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+it('refuses every automatic companion replacement request without touching files', async () => {
   const prepare = vi.fn(() => ({ build: 'bbbbbbbbbbbb', ready: true }));
   extensionPath.prepare = prepare;
   try {
-    const conversationId = randomUUID();
-    const session = await createSession({ title: 'Update during a send', conversationId });
-    const first = await input.enqueueInput({ ...message(session.id, 'off'), mode: 'auto', text: 'Being sent' });
-    expect((await post('/input/claim', { id: first.id, owner: 'a-document', conversationId, requiresAuthorization: true })).body.input).toMatchObject({ id: first.id });
-    // Claimed since the extension's last /status: the folder is not replaced under it.
-    expect((await post('/extension/update', {})).body).toMatchObject({ ready: false, hold: 'sending' });
+    expect((await post('/extension/update', {})).body).toEqual({ ready: false });
+    expect((await post('/extension/update', { pastBusyChatsMs: 31 * 60_000 })).body).toEqual({ ready: false });
+    expect((await post('/status', { openConversations: [] })).body.extensionUpdate).toBeNull();
     expect(prepare).not.toHaveBeenCalled();
-    await input.cancelInput(first.id);
-    expect((await post('/extension/update', {})).body).toMatchObject({ ready: true, build: 'bbbbbbbbbbbb' });
-    // The extension reloads now: it takes no new message until it is back.
-    const second = await input.enqueueInput({ ...message(session.id, 'off'), mode: 'auto', text: 'After the update' });
-    const logged = vi.spyOn(logger, 'logInfo');
-    expect((await post('/input/claim', { id: second.id, owner: 'a-document', conversationId, requiresAuthorization: true })).body.input).toBeNull();
-    expect((await post('/input/claim', { id: second.id, owner: 'a-document', conversationId, requiresAuthorization: true })).body.input).toBeNull();
-    // Says once why the message waits, not on every poll.
-    expect(logged.mock.calls.filter(([line]) => String(line).includes('extension is reloading'))).toHaveLength(1);
-    logged.mockRestore();
-    now += 30_000;
-    expect((await post('/input/claim', { id: second.id, owner: 'a-document', conversationId, requiresAuthorization: true })).body.input).toMatchObject({ id: second.id });
-    await input.cancelInput(second.id);
-  } finally { clock.mockRestore(); extensionPath.prepare = () => null; }
-});
-
-// CodeRabbit on #1901: a claim could pass the reload check, wait for the send check, and take the
-// message after the update was allowed. Claims in progress hold the update; the claim checks again.
-it('holds the extension update while a claim waits for the send check, and lets that claim finish', async () => {
-  const http = await import('node:http');
-  let release: () => void = () => undefined;
-  const answered = new Promise<void>(resolve => { release = resolve; });
-  let asked: () => void = () => undefined;
-  const reached = new Promise<void>(resolve => { asked = resolve; });
-  const server = http.createServer((req, res) => {
-    req.resume();
-    req.on('end', () => { asked(); void answered.then(() => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ allow: true })); }); });
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  const port = (server.address() as { port: number }).port;
-  const prepare = vi.fn(() => ({ build: 'bbbbbbbbbbbb', ready: true }));
-  extensionPath.prepare = prepare;
-  let now = Date.now(); const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
-  try {
-    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false },
-      ui: { ...defaultConfig().ui, sendCheckUrl: `http://127.0.0.1:${port}/check` } });
-    const { conversationId, row } = await silentTurnContinue('Claim waits for the send check', ms => now += ms);
-    const claiming = post('/input/claim', { id: row.id, owner: 'a-document', conversationId, requiresAuthorization: true });
-    // The send check has the claim waiting: the row still reads queued, but the update must not go ahead.
-    await reached;
-    expect((await post('/extension/update', {})).body).toMatchObject({ ready: false, hold: 'sending' });
-    expect(prepare).not.toHaveBeenCalled();
-    release();
-    expect((await claiming).body.input).toMatchObject({ id: row.id });
-  } finally {
-    release();
-    clock.mockRestore(); extensionPath.prepare = () => null;
-    await new Promise(resolve => server.close(resolve));
-    await saveConfig({ ...defaultConfig(), goal: { ...defaultConfig().goal, enabled: false } });
-  }
+  } finally { extensionPath.prepare = () => null; }
 });
 
 it('counts only messages a browser is sending, not one handed to a tool caller (CodeRabbit on #1901)', async () => {

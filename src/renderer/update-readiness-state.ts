@@ -17,7 +17,7 @@ interface ReadinessRow {
 export function updateReadiness(next: AppState): ReadinessRow[] {
   const { update, bridge, status } = next;
   const appReady = update.stage === 'idle' && !update.latest && update.checkedAt != null;
-  const appDetail = update.stage === 'failed' ? t('Update check failed')
+  const appDetail = update.manualOnly ? t('Manual updates only') : update.stage === 'failed' ? t('Update check failed')
     : update.stage === 'checking' ? t('Checking for a newer version…')
     : update.stage === 'downloading' ? t('Downloading {0}', [update.latest])
     : update.latest ? (update.stage === 'ready' ? t('Ready to install {0}', [update.latest]) : t('Install {0} manually', [update.latest]))
@@ -27,7 +27,7 @@ export function updateReadiness(next: AppState): ReadinessRow[] {
   const appOlder = !!bridge.extensionVersion && isNewer(bridge.extensionVersion, update.current);
   const connectionFailed = ['offline', 'auth-failed', 'tunnel-unavailable'].includes(status.state);
   const rows: ReadinessRow[] = [
-    { id: 'app', label: 'Chat On Steroids', status: appReady ? 'pass' : update.stage === 'failed' ? 'fail' : 'not-run',
+    { id: 'app', label: 'Chat On Steroids', status: update.manualOnly ? 'skipped' : appReady ? 'pass' : update.stage === 'failed' ? 'fail' : 'not-run',
       detail: t('Version {0}', [update.current]) + ' · ' + appDetail,
       reason: update.stage === 'failed' && update.error ? updateErrorText(update.error) : undefined,
       nextStep: update.stage === 'failed' ? updateErrorNeedsDiagnostics(update.error)

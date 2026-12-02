@@ -1632,7 +1632,7 @@ it('runs Update all once on explicit click and keeps it busy across state pushes
   expect(button.textContent).toBe('Updating…'); expect(button.getAttribute('aria-busy')).toBe('true');
   resolve({ ok: false, error: 'Network unavailable' });
   await waitFor(() => expect(button.disabled).toBe(false));
-  expect(button.textContent).toBe('Update all');
+  expect(button.textContent).toBe('Refresh connectors');
   button.click(); expect(updateAll).toHaveBeenCalledTimes(2);
   resolve({ ok: true, data: 'manual' });
   await waitFor(() => expect(button.disabled).toBe(false));

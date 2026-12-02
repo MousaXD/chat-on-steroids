@@ -835,6 +835,8 @@ export interface CompanionTabDiagnostics {
  * this run, and only a timestamp lets the UI say "up to date" rather than "nothing to report".
  */
 export interface UpdateStatus {
+  /** Software updates require a manual install in this fork. */
+  manualOnly?: true;
   current: string;
   latest: string | null;
   stage: 'idle' | 'checking' | 'downloading' | 'ready' | 'failed';
