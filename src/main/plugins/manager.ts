@@ -15,9 +15,18 @@ import { installSource, pluginEnvironment, resolveGithub, stopInstallers, type I
 import { terminateProcessTree } from '../exec.js';
 import { pluginCatalog, reviewedPluginLicense } from './catalog.js';
 import sharp from 'sharp';
+import { z } from 'zod';
 import { pluginExposure } from './exposure.js';
 import { logInfo, logWarn } from '../logger.js';
 import { SURFACES, surfaceDefinition } from '../mcp/surfaces.js';
+
+// MCPB's published declarations were emitted against Zod 3. Validate the fields
+// this app consumes explicitly after parsing the bundle with patched Zod 4.
+const bundleUserConfig = z.record(z.string(), z.object({
+  title: z.string(), description: z.string(), sensitive: z.boolean().optional(),
+  required: z.boolean().optional(),
+  default: z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]).optional(),
+}));
 
 /**
  * How long a local (stdio) plugin may take to start and answer MCP initialize. A Python server's
@@ -350,7 +359,7 @@ export class PluginManager {
     const manifest = vAny.McpbManifestSchema.parse(launch.manifest);
     return {
       homepage: manifest.homepage,
-      fields: Object.entries(manifest.user_config ?? {}).map(([key, field]) => ({
+      fields: Object.entries(bundleUserConfig.parse(manifest.user_config ?? {})).map(([key, field]) => ({
         key, label: field.title, secret: field.sensitive, required: field.required, placeholder: field.description,
       })),
     };
@@ -792,7 +801,7 @@ export class PluginManager {
         let launch = { command: row.launch.command, args: row.launch.args, env: {} as Record<string, string> };
         if (row.launch.manifest) {
           const manifest = vAny.McpbManifestSchema.parse(row.launch.manifest);
-          const missing = Object.entries(manifest.user_config ?? {})
+          const missing = Object.entries(bundleUserConfig.parse(manifest.user_config ?? {}))
             .filter(
               ([key, field]) => field.required && !(row.config[key] ?? secrets[key]) && field.default === undefined,
             )

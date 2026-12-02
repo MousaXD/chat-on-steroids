@@ -32,3 +32,11 @@ The application intentionally bridges browser content and desktop tools, includi
 ## Validation
 
 TypeScript type-check and JavaScript syntax checks passed. The focused suite initially passed 979/980 tests; the one failure was a UI test expecting the old restart notice. After updating that assertion to the manual-only notice, the individual failing test passed. The full repository suite and packaged binaries were not tested.
+
+## Dependency remediation (2026-12-02)
+
+The eight runtime findings above have been addressed. Direct pins: sharp 0.35.6, ws 8.23.1 and Electron 44.11.6 (Electron is classified as a development dependency but ships in the runtime). Transitive overrides: cross-spawn 7.1.2, node-forge 1.4.4, hono 4.13.23, @hono/node-server 2.1.11, MCPB's zod 4.6.7, source-map-js 1.2.2, Electron downloader's undici 7.30.1, build tooling tar 8.0.5 and affected minimatch versions 11.0.10. MCPB config fields are explicitly validated after its manifest is parsed with the patched Zod version.
+
+Fresh npm ci (lifecycle scripts disabled for the audit), npm ls --all and full npm audit passed, with zero reported vulnerabilities in the final installed tree. TypeScript and the production bundle build passed. Focused tests against the runtime upgrades: 398 passed, 19 skipped, zero failed; the final lockfile correction affected build-only minimatch resolution.
+
+Important release blocker: the existing native source provenance inventory is for sharp 0.35.4, so npm run verify:notices fails its native-source inventory check after the security upgrade. The ordinary package-license check passed. Do not publish distributable installers until the corresponding-source inventory is reviewed and updated for the new native artifacts. This was not bypassed or represented as a passing check. No claim of immunity to unknown vulnerabilities, native-library issues, or malicious software is made.
